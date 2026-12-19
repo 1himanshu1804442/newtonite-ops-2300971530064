@@ -1,5 +1,7 @@
 # Newtonite: Operations Under Pressure
 
+[![CI](https://github.com/1himanshu1804442/newtonite-ops-2300971530064/actions/workflows/ci.yml/badge.svg)](https://github.com/1himanshu1804442/newtonite-ops-2300971530064/actions/workflows/ci.yml)
+
 An internal operations management platform engineered for high-pressure teams to coordinate, triage, and resolve operational work reliably under concurrent usage, network retries, and role-based authorization rules.
 
 Built for the **Newtonite Software Engineering Assessment** by **Roll No: `2300971530064`**.
