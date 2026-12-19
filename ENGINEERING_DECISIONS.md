@@ -33,7 +33,7 @@ UPDATE work_items
 SET assignee_id = :userId, version = version + 1, updated_at = :now 
 WHERE id = :id AND assignee_id IS NULL;
 ```
-If the affected row count is `0`, the service throws a `WorkItemAlreadyClaimedException`, which the `@ControllerAdvice` global handler maps to HTTP `409 Conflict` with a structured payload:
+If the affected row count is `0`, the service throws a `ConflictException`, which the `@ControllerAdvice` global handler maps to HTTP `409 Conflict` with a structured payload:
 ```json
 {
   "errorCode": "ITEM_ALREADY_CLAIMED",
@@ -62,7 +62,7 @@ An engineer opens an incident ticket to modify priority or notes while another e
    - *Pros:* Non-blocking, scalable, zero lock overhead while users read or edit.
 
 ### Decision & Implementation
-Every `WorkItem` entity includes a `@Version Long version` attribute. When the frontend requests an item, it receives the current `version`. On mutation (`PATCH /api/items/{id}`), the client must supply the version it read. If Hibernate detects that the database version has advanced beyond the client's expected version, an `OptimisticLockException` is thrown, returning HTTP `409 Conflict` containing the fresh state of the work item.
+Every `WorkItem` entity includes a `@Version Long version` attribute. When the frontend requests an item, it receives the current `version`. On mutation (`PATCH /api/work-items/{id}`), the client must supply the version it read. If Hibernate detects that the database version has advanced beyond the client's expected version, an `OptimisticLockException` is thrown, returning HTTP `409 Conflict` containing the fresh state of the work item.
 
 ### Trade-offs
 - **Trade-off:** The user must review conflicting changes if another user touched the record first. In high-stakes operations (e.g. compliance approval, payment freezes), preventing silent overwrites is strictly more critical than frictionless writing.
@@ -83,7 +83,7 @@ In high-pressure operational environments with flaky network connections or rest
    - *Pros:* Standardized enterprise architecture (Stripe/IETF standard). Safe for retries.
 
 ### Decision & Implementation
-Clients submit a unique `Idempotency-Key` (UUIDv4) header with mutating requests (`POST /api/items`).
+Clients submit a unique `Idempotency-Key` (UUIDv4) header with mutating requests (`POST /api/work-items`).
 A Spring HTTP Interceptor / Service checks the `idempotency_records` table:
 - If key does not exist: Execute request inside transaction, record the resulting HTTP status and serialized response body along with the key.
 - If key exists: Return the cached response body and status code immediately without re-executing business logic or creating duplicate records.
@@ -100,7 +100,7 @@ Operational work involves strict compliance boundaries. For example, a customer 
 
 ### Options Considered
 1. **Client-side permission checks with generic CRUD backend:**
-   - *Cons:* Severe security risk. Any user can send `PATCH /api/items/{id} {"status": "CLOSED"}` directly.
+   - *Cons:* Severe security risk. Any user can send `PATCH /api/work-items/{id} {"status": "CLOSED"}` directly.
 2. **External Rules Engine (e.g. Drools, Camunda):**
    - *Cons:* Massive operational complexity, overkill for a one-day vertical slice assessment.
 3. **Domain-Driven Server State Machine with Scoped Team Role Guards:** *(Chosen)*
@@ -156,5 +156,5 @@ To deliver high engineering depth on correctness within the one-day timeframe:
 
 ## Known Limitations
 1. **Outbox Polling Delay:** Default polling interval is 5 seconds. In large scale deployments (>100k events/min), this should transition to PostgreSQL `LISTEN/NOTIFY` or an event bus like Kafka.
-2. **In-Memory JWT vs Stateful Session:** Tokens are signed statelessly; immediate token invalidation requires a distributed Redis blocklist if implemented at enterprise scale.
+2. **Simulated Persona Identity (No JWT/SSO):** For assessment demonstration, requests identify the acting user via persona headers/fields (`X-User-Id`, `actorId`, or request body `userId`) instead of signed JWTs or OAuth2 sessions.
 3. **Text Search:** Implemented using PostgreSQL `ILIKE` and indexing. For millions of documents, PostgreSQL Full-Text Search (`tsvector`) or OpenSearch would be preferred.

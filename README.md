@@ -1,12 +1,12 @@
 # Newtonite: Operations Under Pressure
 
-An internal operations management platform engineered for high-pressure teams to coordinate, triage, and resolve operational work reliably under concurrent usage, network retries, and strict compliance authorization.
+An internal operations management platform engineered for high-pressure teams to coordinate, triage, and resolve operational work reliably under concurrent usage, network retries, and role-based authorization rules.
 
 Built for the **Newtonite Software Engineering Assessment** by **Roll No: `2300971530064`**.
 
 ---
 
-## 🏗️ Architecture Overview
+## Architecture Overview
 
 ```mermaid
 flowchart TD
@@ -16,17 +16,17 @@ flowchart TD
         ConflictBanner["Concurrency Conflict Banner (409 Handler)"]
     end
 
-    subgraph Server ["Backend Core (Spring Boot 3 + Java 17)"]
-        Filter["Idempotency & Auth Middleware"]
-        Controller["WorkItem & Team Controllers"]
+    subgraph Server ["Backend Core (Spring Boot 3.2.5 + Java 17)"]
+        Filter["IdempotencyFilter (Idempotency-Key)"]
+        Controller["WorkItem, Team, User & Outbox Controllers"]
         Service["WorkItemService (State Machine & RBAC)"]
-        Audit["Activity Audit Service (Append-Only)"]
-        Worker["Outbox Scheduler Worker (Async Retry)"]
+        Audit["ActivityAuditService (Append-Only)"]
+        Worker["OutboxWorkerService (Scheduled Retry)"]
     end
 
-    subgraph Storage ["Persistence Layer (PostgreSQL 16)"]
+    subgraph Storage ["Persistence Layer (PostgreSQL 16 / H2 dev)"]
         DB[("PostgreSQL 16")]
-        T_Items[("work_items (with @Version)")]
+        T_Items[("work_items (@Version)")]
         T_Audit[("activity_events")]
         T_Idemp[("idempotency_records")]
         T_Outbox[("outbox_jobs")]
@@ -43,101 +43,97 @@ flowchart TD
 
 ---
 
-## ⚡ The 5 Non-CRUD Critical Behaviors
+## The 5 Non-CRUD Critical Behaviors
 
-1. **Atomic Concurrent Claim:** Prevents race conditions when two operators simultaneously claim an urgent unassigned issue. Uses conditional SQL updates (`WHERE assignee_id IS NULL`). The loser receives HTTP `409 Conflict`.
-2. **Optimistic Locking (Stale Edits):** Uses JPA `@Version` tokens. Any mutation submitted against an outdated version is blocked with HTTP `409 Conflict`, requiring the client to reconcile with the latest server state.
-3. **Idempotency Key Guard:** Protects mutating endpoints against network retries or accidental double-clicks using an `Idempotency-Key` header with cached response replay.
-4. **Role-Enforced Workflow State Machine:** Server-enforced status transitions (`OPEN` → `IN_PROGRESS` → `AWAITING_APPROVAL` → `RESOLVED` → `CLOSED`). Crucially, approving transitions (`AWAITING_APPROVAL` → `RESOLVED`) requires **Team Lead** or **Admin** privileges; attempts by standard members yield HTTP `403 Forbidden`.
-5. **Transactional Outbox Pattern:** Secondary actions (such as notifications) are committed as outbox jobs inside the primary ACID transaction, eliminating phantom events and delivering reliable at-least-once processing with retry backoff.
+1. **Atomic Concurrent Claim:** Conditional SQL updates (`WHERE assignee_id IS NULL`) ensure only one operator wins an unassigned item; others receive HTTP `409 Conflict`.
+2. **Optimistic Locking (Stale Edits):** JPA `@Version` fields block mutations with outdated `expectedVersion` values (`409 Conflict`).
+3. **Idempotency Key Guard:** `IdempotencyFilter` caches responses for mutating requests carrying `Idempotency-Key` and replays them with `X-Cache-Lookup: HIT`.
+4. **Role-Enforced Workflow State Machine:** Server-side transitions (`OPEN` → `IN_PROGRESS` → `AWAITING_APPROVAL` → `RESOLVED` → `CLOSED`). Approving (`AWAITING_APPROVAL` → `RESOLVED` / `RESOLVED` → `CLOSED`) requires **LEAD** or **ADMIN**; standard members receive `403 Forbidden`.
+5. **Transactional Outbox Pattern:** Secondary events are saved to `outbox_jobs` in the same ACID transaction and drained asynchronously by `OutboxWorkerService`.
 
 ---
 
-## 🚀 Quickstart & Prerequisites
+## Quickstart
 
-### Prerequisites
-- **Docker & Docker Compose** (Recommended for 1-command startup)
-- Or **Java 17+ & Maven 3.9+** and **Node.js 18+** for local development.
-
-### Running with Docker Compose (Recommended)
-Clone the repository and run:
+### Docker Compose (PostgreSQL 16)
 ```bash
 docker compose up --build
 ```
-- **Frontend Dashboard:** [http://localhost:3000](http://localhost:3000)
-- **Backend REST API:** [http://localhost:8080](http://localhost:8080)
-- **PostgreSQL Database:** `localhost:5432` (Database: `newtonite_ops`, User: `newtonite`, Password: `newtonite_password`)
+- **Frontend:** [http://localhost:3000](http://localhost:3000)
+- **Backend API:** [http://localhost:8080](http://localhost:8080)
+- **PostgreSQL:** `localhost:5432` (`newtonite_ops`, user `newtonite`, password `newtonite_password`)
 
-### Running Locally (Without Docker)
+> `docker-compose.yml` sets `SPRING_PROFILES_ACTIVE=postgres` so the backend uses PostgreSQL instead of the default `dev` H2 profile.
 
-#### 1. Start PostgreSQL
-Ensure PostgreSQL is running locally on port 5432 with database `newtonite_ops`, or use Docker for just the database:
-```bash
-docker run --name newtonite-postgres -e POSTGRES_DB=newtonite_ops -e POSTGRES_USER=newtonite -e POSTGRES_PASSWORD=newtonite_password -p 5432:5432 -d postgres:16-alpine
-```
-
-#### 2. Start Backend
-```bash
-cd backend
-mvn spring-boot:run
-```
-
-#### 3. Start Frontend
-```bash
-cd frontend
-npm install
-npm run dev
-```
+### Local Development (Without Docker)
+1. **Backend** (defaults to `dev` profile using H2 in PostgreSQL compatibility mode; pass `SPRING_PROFILES_ACTIVE=postgres` to use PostgreSQL):
+   ```bash
+   cd backend
+   mvn spring-boot:run
+   ```
+2. **Frontend:**
+   ```bash
+   cd frontend
+   npm ci
+   npm run dev
+   ```
 
 ---
 
-## 👥 Seeded Demo Personas (Role Simulation)
+## Seeded Demo Personas
 
-The platform comes pre-seeded with 4 teams (*Engineering*, *Payments*, *Compliance*, *Operations*) and users in different roles. Use the **Persona Switcher** in the UI header to test permissions instantly:
+On first boot with an empty database, `DataSeeder` seeds **4 teams**, **12 users**, **12 memberships**, and **52 work items**:
 
-| Name | Email | Team | Role | Purpose / What to Test |
-| :--- | :--- | :--- | :--- | :--- |
-| **Sarah Chen** | `sarah.chen@company.com` | Engineering | **LEAD** | Can approve `AWAITING_APPROVAL` tickets to `RESOLVED`. |
-| **Alex Rivera** | `alex.rivera@company.com` | Engineering | **MEMBER** | Can create, claim, and work on tickets; cannot approve. |
-| **Elena Rostova** | `elena.rostova@company.com` | Payments | **LEAD** | Lead for Payments team; can approve payment investigations. |
-| **Marcus Vance** | `marcus.vance@company.com` | Compliance | **LEAD** | Lead for Compliance team. |
-| **David Kim** | `david.kim@company.com` | Operations | **VIEWER** | Read-only access; mutations yield `403 Forbidden`. |
-| **System Admin** | `admin@company.com` | Global | **ADMIN** | Superuser with cross-team privileges. |
+| Name | Email | Team (`code`) | Role |
+| :--- | :--- | :--- | :--- |
+| **Alex Rivera** | `alex.rivera@newtonite.io` | Platform Engineering (`ENG-PLAT`) | **ADMIN** |
+| **Elena Rostova** | `elena.rostova@newtonite.io` | Platform Engineering (`ENG-PLAT`) | **LEAD** |
+| **Marcus Chen** | `marcus.chen@newtonite.io` | Platform Engineering (`ENG-PLAT`) | **MEMBER** |
+| **Sarah Connor** | `sarah.connor@newtonite.io` | Site Reliability Engineering (`SRE-CORE`) | **ADMIN** |
+| **Vikram Patel** | `vikram.patel@newtonite.io` | Site Reliability Engineering (`SRE-CORE`) | **LEAD** |
+| **Chloe Martin** | `chloe.martin@newtonite.io` | Site Reliability Engineering (`SRE-CORE`) | **MEMBER** |
+| **David Kim** | `david.kim@newtonite.io` | Security Operations (`SEC-OPS`) | **ADMIN** |
+| **Priya Sharma** | `priya.sharma@newtonite.io` | Security Operations (`SEC-OPS`) | **LEAD** |
+| **James Wilson** | `james.wilson@newtonite.io` | Security Operations (`SEC-OPS`) | **VIEWER** |
+| **Aisha Diallo** | `aisha.diallo@newtonite.io` | Data Infrastructure (`DATA-INFRA`) | **ADMIN** |
+| **Liam O'Connor** | `liam.oconnor@newtonite.io` | Data Infrastructure (`DATA-INFRA`) | **LEAD** |
+| **Zoe Takahashi** | `zoe.takahashi@newtonite.io` | Data Infrastructure (`DATA-INFRA`) | **MEMBER** |
 
 ---
 
-## 🧪 Running Automated Tests
+## Key API Endpoints
 
-All tests are designed to execute with a single command and cover high-risk concurrency and authorization failure modes:
+- `GET /api/work-items` — Filter, sort, and paginate work items.
+- `GET /api/work-items/{id}` — Retrieve details (`X-User-Id` header or `actorId` query param).
+- `POST /api/work-items` — Create a work item.
+- `PATCH /api/work-items/{id}` — Update with `expectedVersion`.
+- `POST /api/work-items/{id}/claim` — Atomic concurrent claim.
+- `POST /api/work-items/{id}/assign` — Assign an operator.
+- `POST /api/work-items/{id}/transition` — Role-enforced workflow transition.
+- `GET /api/work-items/{id}/activities` — Append-only audit events.
+- `GET /api/work-items/stats` — Dashboard metrics.
+
+---
+
+## Running Automated Tests
 
 ```bash
 cd backend
 mvn test
 ```
 
-### Key Automated Tests Included:
-- `ConcurrencyAndClaimTests`: Fires concurrent threads attempting to claim the same unassigned work item. Verifies that exactly one thread succeeds (200 OK) and all others receive `409 Conflict`.
-- `OptimisticLockingTests`: Verifies that submitting an update with an obsolete version token fails with `409 Conflict` and leaves database state intact.
-- `IdempotencyTests`: Sends duplicate requests with identical `Idempotency-Key` headers; confirms single record creation and identical cached responses.
-- `WorkflowStateRulesTests`: Verifies that invalid state jumps are rejected (400 Bad Request) and non-Lead approval attempts return `403 Forbidden`.
-- `ResourceAuthorizationTests`: Confirms that users cannot read or modify work items belonging to teams they do not belong to.
+Runs 27 tests across 8 test classes (`ConcurrencyAndClaimTests`, `OptimisticLockingTests`, `IdempotencyTests`, `IdempotencyFilterIntegrationTest`, `WorkflowStateRulesTests`, `ResourceAuthorizationTests`, `TransactionalOutboxTests`, and `WorkItemWorkflowAndConcurrencyTest`).
 
 ---
 
-## 📋 Engineering Decisions & Trade-offs
-Detailed architectural justifications, options evaluated, and trade-offs are documented in [**`ENGINEERING_DECISIONS.md`**](file:///C:/Users/hy180/projects/newtonite-ops-2300971530064/ENGINEERING_DECISIONS.md).
+## Engineering Decisions & Trade-offs
+
+See [**`ENGINEERING_DECISIONS.md`**](ENGINEERING_DECISIONS.md) for architectural justifications and trade-offs.
 
 ---
 
-## ⚠️ Known Limitations
-1. **Outbox Polling Delay:** Default polling interval is 5 seconds. In high-throughput production (>100k events/min), this should be augmented with PostgreSQL `LISTEN/NOTIFY` or Apache Kafka.
-2. **Stateless JWT Tokens:** Authentication utilizes bearer tokens for quick demonstration. Revocation is handled on client logout rather than a distributed Redis blacklist.
-3. **Search Engine:** Text filtering uses PostgreSQL indexing and case-insensitive matching; ultra-large volume search would benefit from OpenSearch/Elasticsearch.
+## Known Limitations
 
----
-
-## 🔭 "Next Week I Would..."
-If given an additional week, the next engineering priorities would be:
-1. **Real-time Server-Sent Events (SSE):** Push lightweight invalidation tokens to connected browsers to notify them of team changes without polling.
-2. **Configurable Workflow Transition Builder:** Allow Team Leads to define custom multi-stage approval pipelines per work item type.
-3. **Metrics & Tracing:** Instrument endpoints with OpenTelemetry and Prometheus metrics for tracking claim contention rates, lock wait times, and outbox queue lag.
+1. **Simulated Authentication (No JWT/SSO):** Identity is passed via the UI Persona Switcher (`X-User-Id` header / actor request fields) rather than JWT or OAuth2 authentication.
+2. **Outbox Polling Delay:** Jobs are processed by a scheduled polling worker rather than PostgreSQL `LISTEN/NOTIFY` or Kafka.
+3. **Database Search:** Text filtering uses SQL matching rather than a dedicated search engine like OpenSearch.
